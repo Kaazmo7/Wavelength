@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#241a4d">
+<title>Wavelength</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%A1%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- HOME -->
+  <section id="screen-home" class="screen active">
+    <header class="brand">
+      <div class="brand-mark">📡</div>
+      <h1>Wavelength</h1>
+      <p class="tagline">A two-player, long-distance mind meld.</p>
+    </header>
+
+    <div class="card">
+      <label class="field">
+        <span>Your name</span>
+        <input id="name-input" type="text" maxlength="16" placeholder="e.g. Sam" autocomplete="off">
+      </label>
+
+      <button id="btn-host" class="btn btn-primary">Create a game</button>
+      <div class="divider"><span>or</span></div>
+      <label class="field">
+        <span>Room code</span>
+        <input id="join-code-input" type="text" maxlength="9" placeholder="e.g. WL-4F9K" autocomplete="off" autocapitalize="characters">
+      </label>
+      <button id="btn-join" class="btn btn-secondary">Join a game</button>
+    </div>
+
+    <p class="hint">One of you taps <strong>Create a game</strong> and sends the room code to the other. No accounts, no server &mdash; your devices connect directly to each other.</p>
+    <p id="home-error" class="error-text"></p>
+  </section>
+
+  <!-- HOST WAIT -->
+  <section id="screen-host-wait" class="screen">
+    <div class="card center">
+      <p class="eyebrow">Room code</p>
+      <div class="room-code" id="room-code-display">----</div>
+      <div class="row">
+        <button id="btn-copy-code" class="btn btn-small">Copy code</button>
+        <button id="btn-copy-link" class="btn btn-small">Copy link</button>
+      </div>
+      <p class="status-line" id="host-status">Waiting for your partner to join&hellip;</p>
+      <div class="spinner"></div>
+      <button id="btn-cancel-host" class="btn btn-ghost">Cancel</button>
+    </div>
+  </section>
+
+  <!-- JOIN CONNECTING -->
+  <section id="screen-join-wait" class="screen">
+    <div class="card center">
+      <p class="status-line" id="join-status">Connecting&hellip;</p>
+      <div class="spinner"></div>
+      <button id="btn-cancel-join" class="btn btn-ghost">Cancel</button>
+    </div>
+  </section>
+
+  <!-- GAME -->
+  <section id="screen-game" class="screen">
+    <header class="game-header">
+      <div class="score-box">
+        <span class="score-value" id="team-score">0</span>
+        <span class="score-label">team score</span>
+      </div>
+      <div class="round-box">Round <span id="round-num">1</span></div>
+      <button id="btn-leave" class="icon-btn" title="Leave game" aria-label="Leave game">✕</button>
+    </header>
+
+    <div class="dial-wrap">
+      <div class="dial-labels">
+        <span id="label-left" class="dial-label left"></span>
+        <span id="label-right" class="dial-label right"></span>
+      </div>
+      <div id="dial-container" class="dial-container"></div>
+    </div>
+
+    <div class="panel" id="game-panel">
+      <!-- filled dynamically per phase -->
+    </div>
+
+    <p class="peer-line">Playing with <strong id="peer-name-display">&mdash;</strong></p>
+  </section>
+
+</div>
+
+<script src="js/vendor/peerjs.min.js"></script>
+<script src="js/wordpairs.js"></script>
+<script src="js/dial.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
