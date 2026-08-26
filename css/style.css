@@ -108,6 +108,13 @@ html, body {
 .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--card-border); }
 
 .hint { font-size: 13px; color: var(--text-dim); text-align: center; line-height: 1.5; margin: 0; }
+.hint.warn {
+  color: var(--gold);
+  background: rgba(255, 204, 77, 0.08);
+  border: 1px solid rgba(255, 204, 77, 0.25);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
 .error-text { color: var(--danger); font-size: 13px; text-align: center; min-height: 16px; margin: 0; }
 
 /* Host / join waiting screens */

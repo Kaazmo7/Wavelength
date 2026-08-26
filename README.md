@@ -28,6 +28,27 @@ any server of ours.
 Because there's no server storing game state, closing the tab or losing
 the connection ends the game — just create a new room to play again.
 
+## Troubleshooting connections
+
+**"They never connect / it spins then fails."** The room code is only
+registered while the host has the game open. Phones aggressively suspend
+background tabs, so if the host creates a room and then switches to another
+app to send the code, the room can disappear. The app now reconnects
+automatically when you return to it, and the joining player retries for
+about 45 seconds — but the most reliable flow is:
+
+- Host taps **Share invite** (uses the native share sheet, which keeps the
+  page alive) rather than switching apps manually, **or**
+- Send the code from a different device, and leave the host's phone on the
+  waiting screen.
+
+**Connections across mobile networks.** Most carriers use carrier-grade NAT,
+which blocks direct peer-to-peer routes. The app is configured with public
+STUN + TURN servers so it can relay when a direct connection isn't possible.
+The free TURN servers are best-effort; if you play often and see failures,
+swap `PEER_OPTS.config.iceServers` in `js/main.js` for your own credentials
+from a TURN provider (Metered, Twilio, or self-hosted coturn).
+
 ## Hosting on GitHub Pages
 
 1. Push this repo to GitHub (already done if you're reading this there).
