@@ -123,15 +123,15 @@
         return finish(false, "✗ Couldn't join room: " + e.message, "bad");
       }
 
-      const [sendA, onA] = a.makeAction("msg");
-      const [sendB, onB] = b.makeAction("msg");
+      const actionA = a.makeAction("msg");
+      const actionB = b.makeAction("msg");
 
       a.onPeerJoin(() => {
         log("   … peers found each other, sending data", "dim");
-        sendA({ ping: true });
+        actionA.send({ ping: true });
       });
-      onB(() => sendB({ pong: true }));
-      onA(() => finish(true, "✓ Data flowed both directions", "ok"));
+      actionB.onMessage = () => actionB.send({ pong: true });
+      actionA.onMessage = () => finish(true, "✓ Data flowed both directions", "ok");
 
       setTimeout(() => finish(false, "✗ TIMEOUT after 30s — peers never paired", "bad"), 30000);
     });

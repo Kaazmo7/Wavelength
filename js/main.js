@@ -173,9 +173,9 @@
       return;
     }
 
-    const [send_, onMsg] = room.makeAction("msg");
-    sendMsg = send_;
-    onMsg((data) => handleMessage(data));
+    const msgAction = room.makeAction("msg");
+    sendMsg = msgAction.send;
+    msgAction.onMessage = (data) => handleMessage(data);
 
     room.onPeerJoin((id) => {
       if (partnerId) return; // a two-player game; ignore extra arrivals
