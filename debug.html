@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wavelength — Connection Diagnostics</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+  .screen { display: flex !important; }
+  .log { font-family: "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  .log .ok { color: #4de08a; }
+  .log .bad { color: #ff5c7a; }
+  .log .warn { color: #ffcc4d; }
+  .log .dim { color: rgba(244,242,255,0.55); }
+  .log div { margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <section class="screen">
+    <header class="brand">
+      <div class="brand-mark">🩺</div>
+      <h1>Diagnostics</h1>
+      <p class="tagline">Checks what's blocking a peer-to-peer connection.</p>
+    </header>
+    <div class="card">
+      <button id="run" class="btn btn-primary">Run tests</button>
+      <button id="copy" class="btn btn-small" hidden>Copy results</button>
+      <div id="out" class="log"></div>
+    </div>
+    <p class="hint">Run this on the phone that's having trouble, then send the results back.</p>
+  </section>
+</div>
+
+<script src="js/vendor/peerjs.min.js"></script>
+<script src="js/iceconfig.js"></script>
+<script>
+(() => {
+  "use strict";
+  const out = document.getElementById("out");
+  const lines = [];
+
+  function log(text, cls) {
+    lines.push(text);
+    const d = document.createElement("div");
+    if (cls) d.className = cls;
+    d.textContent = text;
+    out.appendChild(d);
+  }
+
+  // Test 1: can this device reach the signaling broker and register an ID?
+  function testBroker() {
+    return new Promise((resolve) => {
+      log("1. Signaling broker (registering an ID)…", "dim");
+      const id = WL_PEER_PREFIX + "diag-" + Math.random().toString(36).slice(2, 7).toUpperCase();
+      const p = new Peer(id, WL_PEER_OPTS);
+      const timer = setTimeout(() => {
+        log("   ✗ TIMEOUT after 15s — broker unreachable or blocked", "bad");
+        try { p.destroy(); } catch (e) {}
+        resolve({ ok: false, peer: null });
+      }, 15000);
+
+      p.on("open", (assigned) => {
+        clearTimeout(timer);
+        log("   ✓ Registered as " + assigned, "ok");
+        resolve({ ok: true, peer: p });
+      });
+      p.on("error", (err) => {
+        clearTimeout(timer);
+        const t = err && err.type ? err.type : "unknown";
+        log("   ✗ Broker error: " + t, "bad");
+        if (err && err.message) log("     " + err.message, "dim");
+        try { p.destroy(); } catch (e) {}
+        resolve({ ok: false, peer: null });
+      });
+    });
+  }
+
+  // Test 2: which ICE candidate types can we gather? srflx means STUN works;
+  // relay means TURN works (required on most mobile carrier networks).
+  function testIce() {
+    return new Promise((resolve) => {
+      log("2. ICE candidates (STUN / TURN reachability)…", "dim");
+      const types = new Set();
+      let pc;
+      try {
+        pc = new RTCPeerConnection({ iceServers: WL_ICE_SERVERS });
+      } catch (e) {
+        log("   ✗ RTCPeerConnection unavailable: " + e.message, "bad");
+        return resolve(types);
+      }
+      pc.createDataChannel("probe");
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) return;
+        const m = /(?:^| )typ (\w+)/.exec(e.candidate.candidate);
+        if (m) types.add(m[1]);
+      };
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === "complete") finish();
+      };
+      const finish = () => {
+        if (finish.done) return;
+        finish.done = true;
+        log("   host (local network): " + (types.has("host") ? "✓" : "—"), types.has("host") ? "ok" : "dim");
+        log("   srflx (STUN works):   " + (types.has("srflx") ? "✓" : "✗"), types.has("srflx") ? "ok" : "bad");
+        log("   relay (TURN works):   " + (types.has("relay") ? "✓" : "✗"), types.has("relay") ? "ok" : "bad");
+        if (!types.has("relay")) {
+          log("   ⚠ No TURN relay. Phones on different mobile networks will", "warn");
+          log("     usually fail to connect without one.", "warn");
+        }
+        try { pc.close(); } catch (e) {}
+        resolve(types);
+      };
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch((e) => {
+        log("   ✗ Offer failed: " + e.message, "bad");
+        finish();
+      });
+      setTimeout(finish, 12000);
+    });
+  }
+
+  // Test 3: full end-to-end PeerJS handshake between two peers on this same
+  // device. If this fails, the problem is the broker/library, not the other
+  // player's network.
+  function testLoopback(hostPeer) {
+    return new Promise((resolve) => {
+      log("3. End-to-end handshake (two peers, this device)…", "dim");
+      if (!hostPeer) {
+        log("   — skipped (no broker connection)", "dim");
+        return resolve(false);
+      }
+      const guestId = WL_PEER_PREFIX + "diag2-" + Math.random().toString(36).slice(2, 7).toUpperCase();
+      const guest = new Peer(guestId, WL_PEER_OPTS);
+      let done = false;
+      const finish = (ok, msg, cls) => {
+        if (done) return;
+        done = true;
+        log("   " + msg, cls);
+        try { guest.destroy(); } catch (e) {}
+        resolve(ok);
+      };
+
+      hostPeer.on("connection", (c) => {
+        c.on("open", () => {
+          c.send({ ping: true });
+        });
+        c.on("data", () => finish(true, "✓ Data flowed both directions", "ok"));
+      });
+
+      guest.on("open", () => {
+        const c = guest.connect(hostPeer.id, { reliable: true });
+        c.on("open", () => log("   … channel opened, exchanging data", "dim"));
+        c.on("data", () => { c.send({ pong: true }); });
+        c.on("error", (e) => finish(false, "✗ Connection error: " + (e && e.type), "bad"));
+      });
+      guest.on("error", (err) => {
+        const t = err && err.type ? err.type : "unknown";
+        if (t === "peer-unavailable") {
+          finish(false, "✗ Host ID not found on broker (registration is not sticking)", "bad");
+        } else {
+          finish(false, "✗ Guest peer error: " + t, "bad");
+        }
+      });
+
+      setTimeout(() => finish(false, "✗ TIMEOUT after 25s — handshake never completed", "bad"), 25000);
+    });
+  }
+
+  async function run() {
+    out.innerHTML = "";
+    lines.length = 0;
+    document.getElementById("run").disabled = true;
+    document.getElementById("copy").hidden = true;
+
+    log("Wavelength diagnostics — " + new Date().toISOString(), "dim");
+    log("UA: " + navigator.userAgent, "dim");
+    log("", "dim");
+
+    const broker = await testBroker();
+    log("", "dim");
+    const iceTypes = await testIce();
+    log("", "dim");
+    const loop = await testLoopback(broker.peer);
+    try { if (broker.peer) broker.peer.destroy(); } catch (e) {}
+
+    log("", "dim");
+    log("SUMMARY", "dim");
+    if (!broker.ok) {
+      log("Broker unreachable — the signaling server is down or blocked on", "bad");
+      log("this network. Nothing can connect until that works.", "bad");
+    } else if (!loop) {
+      log("Broker reachable but the handshake fails even on one device —", "bad");
+      log("this points at the signaling service, not your friend's network.", "bad");
+    } else if (!iceTypes.has("relay")) {
+      log("Local handshake works, but no TURN relay is available. Expect", "warn");
+      log("failures between two different mobile networks.", "warn");
+    } else {
+      log("All checks passed on this device.", "ok");
+    }
+
+    document.getElementById("run").disabled = false;
+    const copyBtn = document.getElementById("copy");
+    copyBtn.hidden = false;
+    copyBtn.onclick = () => {
+      const text = lines.join("\n");
+      const after = () => { copyBtn.textContent = "Copied!"; setTimeout(() => { copyBtn.textContent = "Copy results"; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(after).catch(after);
+      else after();
+    };
+  }
+
+  document.getElementById("run").addEventListener("click", run);
+})();
+</script>
+</body>
+</html>

@@ -5,39 +5,10 @@
   // to players as "WL-XXXXX", so keeping W/L out of the alphabet means a
   // leading "WL" is always the display prefix and never part of the code.
   const CODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVXYZ";
-  const PEER_PREFIX = "wavelength-";
 
-  // Two phones on different mobile networks are usually behind carrier-grade
-  // NAT, where STUN alone can't negotiate a direct route. The TURN entries
-  // relay the connection as a fallback when a direct path can't be found.
-  // These are free public servers (best effort) - for heavy use, swap in your
-  // own TURN credentials from a provider like Metered, Twilio, or coturn.
-  const PEER_OPTS = {
-    debug: 0,
-    config: {
-      iceServers: [
-        { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:global.stun.twilio.com:3478" },
-        {
-          urls: "turn:openrelay.metered.ca:80",
-          username: "openrelayproject",
-          credential: "openrelayproject",
-        },
-        {
-          urls: "turn:openrelay.metered.ca:443",
-          username: "openrelayproject",
-          credential: "openrelayproject",
-        },
-        {
-          // TCP/443 looks like ordinary HTTPS, so it survives restrictive
-          // firewalls that block UDP entirely.
-          urls: "turn:openrelay.metered.ca:443?transport=tcp",
-          username: "openrelayproject",
-          credential: "openrelayproject",
-        },
-      ],
-    },
-  };
+  // Connection settings live in js/iceconfig.js, shared with debug.html.
+  const PEER_PREFIX = WL_PEER_PREFIX;
+  const PEER_OPTS = WL_PEER_OPTS;
 
   const $ = (id) => document.getElementById(id);
 
@@ -159,7 +130,12 @@
     });
 
     peer.on("connection", (c) => {
-      if (conn) { c.close(); return; } // already have a partner
+      // Only refuse when a partner is actually connected. A `conn` that was
+      // set by an earlier attempt but never opened (or has since closed) is
+      // stale - refusing on that would reject the guest's every retry and
+      // wedge the pairing permanently.
+      if (conn && conn.open) { c.close(); return; }
+      if (conn) { try { conn.close(); } catch (e) {} }
       conn = c;
       wireConnection();
     });
@@ -235,25 +211,40 @@
     // exactly what happens while they're sharing the code). So rather than
     // failing on the first miss, keep retrying for a while - the host's peer
     // reclaims the same ID when they come back to the app.
-    const ATTEMPT_MS = 8000;
-    const MAX_ATTEMPTS = 6;
+    // A connection that is genuinely negotiating deserves patience; one aimed
+    // at an unregistered ID fails fast and definitively (peer-unavailable),
+    // so that case retries quickly instead of burning the full window.
+    const ATTEMPT_MS = 15000;
+    const RETRY_DELAY_MS = 2500;
+    const MAX_ATTEMPTS = 8;
     let attempts = 0;
     let settled = false;
     let attemptTimer = null;
+    let retryTimer = null;
+    let lastError = "";
 
     const giveUp = (msg) => {
       if (settled) return;
       settled = true;
       clearTimeout(attemptTimer);
-      backToHome(msg);
+      clearTimeout(retryTimer);
+      backToHome(lastError ? `${msg} (${lastError})` : msg);
     };
 
     const succeed = () => {
       if (settled) return;
       settled = true;
       clearTimeout(attemptTimer);
+      clearTimeout(retryTimer);
       resetGameState();
       wireConnection();
+    };
+
+    const scheduleRetry = () => {
+      if (settled) return;
+      clearTimeout(attemptTimer);
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(tryConnect, RETRY_DELAY_MS);
     };
 
     const tryConnect = () => {
@@ -281,7 +272,7 @@
         if (settled) return;
         if (c.open) return;
         try { c.close(); } catch (e) {}
-        tryConnect();
+        scheduleRetry();
       }, ATTEMPT_MS);
     };
 
@@ -292,9 +283,20 @@
 
     peer.on("error", (err) => {
       const type = err && err.type ? err.type : "unknown";
-      // The host simply isn't registered right now (likely backgrounded).
-      // Let the retry loop keep trying rather than bailing out.
-      if (type === "peer-unavailable" || type === "network" || type === "disconnected") return;
+      lastError = type;
+      // peer-unavailable is definitive and fast: the ID isn't registered on
+      // the broker right now. Retry sooner rather than waiting out the full
+      // attempt window, since the host may be mid-reconnect.
+      if (type === "peer-unavailable") {
+        $("join-status").textContent =
+          `Room not registered yet — retrying… (attempt ${attempts} of ${MAX_ATTEMPTS})`;
+        scheduleRetry();
+        return;
+      }
+      if (type === "network" || type === "disconnected") {
+        tryReconnect();
+        return;
+      }
       giveUp("Connection error: " + type);
     });
   }
