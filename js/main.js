@@ -66,6 +66,8 @@
   // ---------------------------------------------------------------------
   // Game state
   // ---------------------------------------------------------------------
+  const MAX_ROUNDS = 2;
+
   const game = {
     round: 1,
     teamScore: 0,
@@ -74,7 +76,7 @@
     target: null,  // known only while I'm psychic, or after reveal
     clue: "",
     guess: 50,
-    phase: "idle", // idle | psychic-clue | psychic-wait | guesser-wait-clue | guesser-guessing | guesser-wait-reveal | reveal
+    phase: "idle", // idle | psychic-clue | psychic-wait | guesser-wait-clue | guesser-guessing | guesser-wait-reveal | reveal | final
   };
 
   function resetGameState() {
@@ -414,7 +416,13 @@
             <div class="reveal-stat"><span class="num" style="color:var(--gold)">+${points}</span><span class="lab">points</span></div>
           </div>
         `;
-        if (!game.psychicIsMe) {
+        if (game.round >= MAX_ROUNDS) {
+          const btn = document.createElement("button");
+          btn.className = "btn btn-primary btn-full";
+          btn.textContent = "See final score";
+          btn.addEventListener("click", () => { game.phase = "final"; renderGame(); });
+          panel.appendChild(btn);
+        } else if (!game.psychicIsMe) {
           // I was the guesser this round, so I'm psychic next round.
           const btn = document.createElement("button");
           btn.className = "btn btn-secondary btn-full";
@@ -427,6 +435,21 @@
           p.textContent = `Waiting for ${peerName} to start round ${game.round + 1}…`;
           panel.appendChild(p);
         }
+        break;
+      }
+
+      case "final": {
+        renderDial(dialContainer, { target: null, guess: 50, interactive: false });
+        const maxScore = MAX_ROUNDS * 4;
+        panel.innerHTML = `
+          <p class="msg">Game over! You played ${MAX_ROUNDS} rounds with ${escapeHtml(peerName)}.</p>
+          <div class="reveal-row">
+            <div class="reveal-stat"><span class="num" style="color:var(--gold)">${game.teamScore}</span><span class="lab">final score</span></div>
+            <div class="reveal-stat"><span class="num">${maxScore}</span><span class="lab">max possible</span></div>
+          </div>
+          <button class="btn btn-primary btn-full" id="btn-final-home">Back to home</button>
+        `;
+        $("btn-final-home").addEventListener("click", () => backToHome());
         break;
       }
     }
