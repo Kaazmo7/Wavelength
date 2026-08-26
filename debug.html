@@ -32,7 +32,7 @@
   </section>
 </div>
 
-<script src="js/vendor/peerjs.min.js"></script>
+<script src="js/vendor/trystero.bundle.js"></script>
 <script src="js/iceconfig.js"></script>
 <script>
 (() => {
@@ -48,39 +48,16 @@
     out.appendChild(d);
   }
 
-  // Test 1: can this device reach the signaling broker and register an ID?
-  function testBroker() {
-    return new Promise((resolve) => {
-      log("1. Signaling broker (registering an ID)…", "dim");
-      const id = WL_PEER_PREFIX + "diag-" + Math.random().toString(36).slice(2, 7).toUpperCase();
-      const p = new Peer(id, WL_PEER_OPTS);
-      const timer = setTimeout(() => {
-        log("   ✗ TIMEOUT after 15s — broker unreachable or blocked", "bad");
-        try { p.destroy(); } catch (e) {}
-        resolve({ ok: false, peer: null });
-      }, 15000);
+  const strategyName = new URLSearchParams(location.search).get("relay") === "mqtt" ? "mqtt" : "nostr";
+  const joinRoom = strategyName === "mqtt"
+    ? window.Trystero.joinRoomMqtt
+    : window.Trystero.joinRoomNostr;
 
-      p.on("open", (assigned) => {
-        clearTimeout(timer);
-        log("   ✓ Registered as " + assigned, "ok");
-        resolve({ ok: true, peer: p });
-      });
-      p.on("error", (err) => {
-        clearTimeout(timer);
-        const t = err && err.type ? err.type : "unknown";
-        log("   ✗ Broker error: " + t, "bad");
-        if (err && err.message) log("     " + err.message, "dim");
-        try { p.destroy(); } catch (e) {}
-        resolve({ ok: false, peer: null });
-      });
-    });
-  }
-
-  // Test 2: which ICE candidate types can we gather? srflx means STUN works;
-  // relay means TURN works (required on most mobile carrier networks).
+  // Test 1: which ICE candidate types can we gather? srflx means STUN works;
+  // relay means TURN works (needed on most mobile carrier networks).
   function testIce() {
     return new Promise((resolve) => {
-      log("2. ICE candidates (STUN / TURN reachability)…", "dim");
+      log("1. ICE candidates (STUN / TURN reachability)…", "dim");
       const types = new Set();
       let pc;
       try {
@@ -105,8 +82,8 @@
         log("   srflx (STUN works):   " + (types.has("srflx") ? "✓" : "✗"), types.has("srflx") ? "ok" : "bad");
         log("   relay (TURN works):   " + (types.has("relay") ? "✓" : "✗"), types.has("relay") ? "ok" : "bad");
         if (!types.has("relay")) {
-          log("   ⚠ No TURN relay. Phones on different mobile networks will", "warn");
-          log("     usually fail to connect without one.", "warn");
+          log("   ⚠ No TURN relay. Two phones on different mobile networks", "warn");
+          log("     will usually fail to connect without one.", "warn");
         }
         try { pc.close(); } catch (e) {}
         resolve(types);
@@ -119,50 +96,44 @@
     });
   }
 
-  // Test 3: full end-to-end PeerJS handshake between two peers on this same
-  // device. If this fails, the problem is the broker/library, not the other
-  // player's network.
-  function testLoopback(hostPeer) {
+  // Test 2: end-to-end pairing between two room members on this device. This
+  // exercises the real signaling path (relays + WebRTC) the game uses. If it
+  // passes here but two phones still can't pair, the problem is between the
+  // networks rather than in the app or the relays.
+  function testPairing() {
     return new Promise((resolve) => {
-      log("3. End-to-end handshake (two peers, this device)…", "dim");
-      if (!hostPeer) {
-        log("   — skipped (no broker connection)", "dim");
-        return resolve(false);
-      }
-      const guestId = WL_PEER_PREFIX + "diag2-" + Math.random().toString(36).slice(2, 7).toUpperCase();
-      const guest = new Peer(guestId, WL_PEER_OPTS);
-      let done = false;
+      log("2. Signaling + pairing via " + strategyName + " relays…", "dim");
+      const code = "DIAG" + Math.random().toString(36).slice(2, 7).toUpperCase();
+      const cfg = { appId: WL_APP_ID, rtcConfig: { iceServers: WL_ICE_SERVERS } };
+      let a, b, done = false;
+
       const finish = (ok, msg, cls) => {
         if (done) return;
         done = true;
         log("   " + msg, cls);
-        try { guest.destroy(); } catch (e) {}
+        try { if (a) a.leave(); } catch (e) {}
+        try { if (b) b.leave(); } catch (e) {}
         resolve(ok);
       };
 
-      hostPeer.on("connection", (c) => {
-        c.on("open", () => {
-          c.send({ ping: true });
-        });
-        c.on("data", () => finish(true, "✓ Data flowed both directions", "ok"));
-      });
+      try {
+        a = joinRoom(cfg, "wl" + code);
+        b = joinRoom(cfg, "wl" + code);
+      } catch (e) {
+        return finish(false, "✗ Couldn't join room: " + e.message, "bad");
+      }
 
-      guest.on("open", () => {
-        const c = guest.connect(hostPeer.id, { reliable: true });
-        c.on("open", () => log("   … channel opened, exchanging data", "dim"));
-        c.on("data", () => { c.send({ pong: true }); });
-        c.on("error", (e) => finish(false, "✗ Connection error: " + (e && e.type), "bad"));
-      });
-      guest.on("error", (err) => {
-        const t = err && err.type ? err.type : "unknown";
-        if (t === "peer-unavailable") {
-          finish(false, "✗ Host ID not found on broker (registration is not sticking)", "bad");
-        } else {
-          finish(false, "✗ Guest peer error: " + t, "bad");
-        }
-      });
+      const [sendA, onA] = a.makeAction("msg");
+      const [sendB, onB] = b.makeAction("msg");
 
-      setTimeout(() => finish(false, "✗ TIMEOUT after 25s — handshake never completed", "bad"), 25000);
+      a.onPeerJoin(() => {
+        log("   … peers found each other, sending data", "dim");
+        sendA({ ping: true });
+      });
+      onB(() => sendB({ pong: true }));
+      onA(() => finish(true, "✓ Data flowed both directions", "ok"));
+
+      setTimeout(() => finish(false, "✗ TIMEOUT after 30s — peers never paired", "bad"), 30000);
     });
   }
 
@@ -173,29 +144,27 @@
     document.getElementById("copy").hidden = true;
 
     log("Wavelength diagnostics — " + new Date().toISOString(), "dim");
+    log("strategy: " + strategyName, "dim");
     log("UA: " + navigator.userAgent, "dim");
     log("", "dim");
 
-    const broker = await testBroker();
-    log("", "dim");
     const iceTypes = await testIce();
     log("", "dim");
-    const loop = await testLoopback(broker.peer);
-    try { if (broker.peer) broker.peer.destroy(); } catch (e) {}
+    const paired = await testPairing();
 
     log("", "dim");
     log("SUMMARY", "dim");
-    if (!broker.ok) {
-      log("Broker unreachable — the signaling server is down or blocked on", "bad");
-      log("this network. Nothing can connect until that works.", "bad");
-    } else if (!loop) {
-      log("Broker reachable but the handshake fails even on one device —", "bad");
-      log("this points at the signaling service, not your friend's network.", "bad");
-    } else if (!iceTypes.has("relay")) {
-      log("Local handshake works, but no TURN relay is available. Expect", "warn");
-      log("failures between two different mobile networks.", "warn");
-    } else {
+    if (paired && iceTypes.has("relay")) {
       log("All checks passed on this device.", "ok");
+    } else if (paired) {
+      log("Pairing works locally, but no TURN relay is reachable. Expect", "warn");
+      log("failures between two different mobile networks.", "warn");
+    } else if (!iceTypes.has("srflx") && !iceTypes.has("relay")) {
+      log("No STUN or TURN reachable — this network is blocking WebRTC", "bad");
+      log("entirely. Try mobile data instead of Wi-Fi, or another network.", "bad");
+    } else {
+      log("Couldn't pair even on one device: the relays are unreachable on", "bad");
+      log("this network. Try ?relay=mqtt on this page to test the backup.", "bad");
     }
 
     document.getElementById("run").disabled = false;

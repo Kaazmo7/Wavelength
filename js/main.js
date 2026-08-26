@@ -6,9 +6,7 @@
   // leading "WL" is always the display prefix and never part of the code.
   const CODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVXYZ";
 
-  // Connection settings live in js/iceconfig.js, shared with debug.html.
-  const PEER_PREFIX = WL_PEER_PREFIX;
-  const PEER_OPTS = WL_PEER_OPTS;
+  // ICE servers live in js/iceconfig.js, shared with debug.html.
 
   const $ = (id) => document.getElementById(id);
 
@@ -45,14 +43,25 @@
 
   // ---------------------------------------------------------------------
   // Connection state
+  //
+  // Signaling runs over Trystero, which joins a named room across a pool of
+  // redundant public relays. That replaces the previous single-broker setup,
+  // where the whole game depended on one server staying reachable - and it
+  // removes the "host must stay registered" failure entirely: a room is a
+  // topic both players subscribe to, not an ID one player has to hold open.
+  // A phone that suspends its tab simply rejoins when it wakes up.
   // ---------------------------------------------------------------------
-  let peer = null;
-  let conn = null;
+  const APP_ID = WL_APP_ID;
+
+  let room = null;
+  let sendMsg = null;
+  let partnerId = null;
   let isHost = false;
   let myName = "";
   let peerName = "Your partner";
   let roomCode = "";
   let round1Started = false;
+  let waitHintTimer = null;
 
   // ---------------------------------------------------------------------
   // Game state
@@ -81,12 +90,20 @@
   }
 
   function send(msg) {
-    if (conn && conn.open) conn.send(msg);
+    if (sendMsg && partnerId) {
+      try { sendMsg(msg); } catch (e) { /* partner dropped mid-send */ }
+    }
   }
 
   function cleanupConnection() {
-    if (conn) { try { conn.close(); } catch (e) {} conn = null; }
-    if (peer) { try { peer.destroy(); } catch (e) {} peer = null; }
+    clearTimeout(waitHintTimer);
+    waitHintTimer = null;
+    partnerId = null;
+    sendMsg = null;
+    if (room) {
+      try { room.leave(); } catch (e) {}
+      room = null;
+    }
   }
 
   function backToHome(errorMsg) {
@@ -95,104 +112,39 @@
     $("home-error").textContent = errorMsg || "";
   }
 
+  // Chooses the signaling strategy. Nostr is the default (largest relay
+  // pool); ?relay=mqtt switches to public MQTT brokers if a network turns
+  // out to block the nostr relays.
+  function joinSignalingRoom(code) {
+    const strategy = new URLSearchParams(location.search).get("relay");
+    const join = strategy === "mqtt"
+      ? window.Trystero.joinRoomMqtt
+      : window.Trystero.joinRoomNostr;
+    return join(
+      { appId: APP_ID, rtcConfig: { iceServers: WL_ICE_SERVERS } },
+      "wl" + code
+    );
+  }
+
   // ---------------------------------------------------------------------
-  // Hosting
+  // Hosting / joining
+  //
+  // Both sides run the same path: join the room, then wait for the other
+  // player to appear. The only asymmetry is who starts round one.
   // ---------------------------------------------------------------------
   function startHosting() {
     myName = ($("name-input").value || "").trim() || "Player 1";
     $("home-error").textContent = "";
-    showScreen("hostWait");
-    $("host-status").textContent = "Setting up your room…";
-    attemptCreatePeer(0);
-  }
-
-  function attemptCreatePeer(attempt) {
-    if (attempt >= 5) {
-      backToHome("Couldn't create a room right now. Please try again.");
-      return;
-    }
+    isHost = true;
     roomCode = randomCode();
-    peer = new Peer(PEER_PREFIX + roomCode, PEER_OPTS);
 
-    let opened = false;
-    peer.on("open", () => {
-      // reconnect() re-emits "open" with the same ID, so only run the
-      // first-time setup once - re-running it mid-game would wipe the score.
-      if (opened) {
-        setHostStatus(conn && conn.open ? "Connected." : "Waiting for your partner to join…");
-        return;
-      }
-      opened = true;
-      isHost = true;
-      resetGameState();
-      $("room-code-display").textContent = "WL-" + roomCode;
-      setHostStatus("Waiting for your partner to join…");
-    });
+    showScreen("hostWait");
+    $("room-code-display").textContent = "WL-" + roomCode;
+    setHostStatus("Waiting for your partner to join…");
 
-    peer.on("connection", (c) => {
-      // Only refuse when a partner is actually connected. A `conn` that was
-      // set by an earlier attempt but never opened (or has since closed) is
-      // stale - refusing on that would reject the guest's every retry and
-      // wedge the pairing permanently.
-      if (conn && conn.open) { c.close(); return; }
-      if (conn) { try { conn.close(); } catch (e) {} }
-      conn = c;
-      wireConnection();
-    });
-
-    peer.on("disconnected", () => {
-      // Almost always caused by the phone suspending the tab while the host
-      // switches apps to share the code. The room code is only registered
-      // while the signaling socket is up, so reclaim it as soon as we can -
-      // reconnect() keeps the same ID, so the shared code stays valid.
-      if (!peer || peer.destroyed) return;
-      setHostStatus("Reconnecting…");
-      tryReconnect();
-    });
-
-    peer.on("error", (err) => {
-      const type = err && err.type ? err.type : "unknown";
-      if (type === "unavailable-id") {
-        attemptCreatePeer(attempt + 1);
-        return;
-      }
-      // Everything except a fatal server/browser problem is recoverable;
-      // tearing the room down on a transient blip would invalidate the code
-      // the host has already sent to their partner.
-      if (type === "network" || type === "disconnected" || type === "peer-unavailable") {
-        setHostStatus("Reconnecting…");
-        tryReconnect();
-        return;
-      }
-      backToHome("Connection error: " + type);
-    });
+    enterRoom(roomCode, (msg) => setHostStatus(msg));
   }
 
-  function setHostStatus(text) {
-    const el = $("host-status");
-    if (el) el.textContent = text;
-  }
-
-  function tryReconnect() {
-    if (!peer || peer.destroyed || !peer.disconnected) return;
-    try { peer.reconnect(); } catch (e) { /* retried on next visibility change */ }
-  }
-
-  // A backgrounded tab gets frozen, so the reconnect above may not run until
-  // the player returns to the app. Re-check whenever the page becomes visible.
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
-    if (peer && !peer.destroyed && peer.disconnected) {
-      if (isHost && screens.hostWait.classList.contains("active")) {
-        setHostStatus("Reconnecting…");
-      }
-      tryReconnect();
-    }
-  });
-
-  // ---------------------------------------------------------------------
-  // Joining
-  // ---------------------------------------------------------------------
   function startJoining(rawCode) {
     myName = ($("name-input").value || "").trim() || "Player 2";
     const code = normalizeCode(rawCode);
@@ -201,124 +153,75 @@
       return;
     }
     $("home-error").textContent = "";
+    isHost = false;
+    roomCode = code;
+
     showScreen("joinWait");
     $("join-status").textContent = "Connecting…";
 
-    peer = new Peer(PEER_PREFIX + "guest-" + randomCode(4), PEER_OPTS);
-
-    // The host's room code only exists while their signaling socket is up, and
-    // that socket drops whenever their phone backgrounds the tab (which is
-    // exactly what happens while they're sharing the code). So rather than
-    // failing on the first miss, keep retrying for a while - the host's peer
-    // reclaims the same ID when they come back to the app.
-    // A connection that is genuinely negotiating deserves patience; one aimed
-    // at an unregistered ID fails fast and definitively (peer-unavailable),
-    // so that case retries quickly instead of burning the full window.
-    const ATTEMPT_MS = 15000;
-    const RETRY_DELAY_MS = 2500;
-    const MAX_ATTEMPTS = 8;
-    let attempts = 0;
-    let settled = false;
-    let attemptTimer = null;
-    let retryTimer = null;
-    let lastError = "";
-
-    const giveUp = (msg) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(attemptTimer);
-      clearTimeout(retryTimer);
-      backToHome(lastError ? `${msg} (${lastError})` : msg);
-    };
-
-    const succeed = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(attemptTimer);
-      clearTimeout(retryTimer);
-      resetGameState();
-      wireConnection();
-    };
-
-    const scheduleRetry = () => {
-      if (settled) return;
-      clearTimeout(attemptTimer);
-      clearTimeout(retryTimer);
-      retryTimer = setTimeout(tryConnect, RETRY_DELAY_MS);
-    };
-
-    const tryConnect = () => {
-      if (settled || !peer || peer.destroyed) return;
-      attempts++;
-      if (attempts > MAX_ATTEMPTS) {
-        giveUp("Couldn't reach that room. Make sure your partner still has the game open, then try again.");
-        return;
-      }
-      $("join-status").textContent = attempts === 1
-        ? "Connecting…"
-        : `Still looking for the room… (attempt ${attempts} of ${MAX_ATTEMPTS})`;
-
-      if (peer.disconnected) tryReconnect();
-
-      const c = peer.connect(PEER_PREFIX + code, { reliable: true });
-      conn = c;
-      c.on("open", () => {
-        if (c !== conn) return; // superseded by a later attempt
-        succeed();
-      });
-      c.on("error", () => { /* handled by the retry timer */ });
-
-      attemptTimer = setTimeout(() => {
-        if (settled) return;
-        if (c.open) return;
-        try { c.close(); } catch (e) {}
-        scheduleRetry();
-      }, ATTEMPT_MS);
-    };
-
-    peer.on("open", () => {
-      isHost = false;
-      tryConnect();
-    });
-
-    peer.on("error", (err) => {
-      const type = err && err.type ? err.type : "unknown";
-      lastError = type;
-      // peer-unavailable is definitive and fast: the ID isn't registered on
-      // the broker right now. Retry sooner rather than waiting out the full
-      // attempt window, since the host may be mid-reconnect.
-      if (type === "peer-unavailable") {
-        $("join-status").textContent =
-          `Room not registered yet — retrying… (attempt ${attempts} of ${MAX_ATTEMPTS})`;
-        scheduleRetry();
-        return;
-      }
-      if (type === "network" || type === "disconnected") {
-        tryReconnect();
-        return;
-      }
-      giveUp("Connection error: " + type);
-    });
+    enterRoom(code, (msg) => { $("join-status").textContent = msg; });
   }
 
-  // ---------------------------------------------------------------------
-  // Shared connection wiring
-  // ---------------------------------------------------------------------
-  function wireConnection() {
-    conn.on("data", handleMessage);
-    conn.on("close", alertDisconnect);
-    conn.on("error", alertDisconnect);
+  function enterRoom(code, setStatus) {
+    cleanupConnection();
+    resetGameState();
 
-    const onOpen = () => {
+    try {
+      room = joinSignalingRoom(code);
+    } catch (e) {
+      backToHome("Couldn't start a connection: " + (e && e.message ? e.message : "unknown"));
+      return;
+    }
+
+    const [send_, onMsg] = room.makeAction("msg");
+    sendMsg = send_;
+    onMsg((data) => handleMessage(data));
+
+    room.onPeerJoin((id) => {
+      if (partnerId) return; // a two-player game; ignore extra arrivals
+      partnerId = id;
+      clearTimeout(waitHintTimer);
+      showScreen("game");
+      renderGame();
       send({ type: "hello", name: myName });
       maybeStartFirstRound();
-    };
-    if (conn.open) onOpen();
-    else conn.on("open", onOpen);
+    });
 
-    showScreen("game");
-    renderGame();
+    room.onPeerLeave((id) => {
+      if (id !== partnerId) return;
+      partnerId = null;
+      alertDisconnect();
+    });
+
+    // There's no "room not found" to detect - an unused code is simply an
+    // empty room - so instead of failing, keep waiting and nudge the player
+    // to re-check the code.
+    clearTimeout(waitHintTimer);
+    waitHintTimer = setTimeout(() => {
+      if (partnerId) return;
+      setStatus(isHost
+        ? "Still waiting… make sure they typed the code exactly."
+        : "Still waiting… double-check the code, and that your partner has the game open.");
+    }, 40000);
   }
+
+  function setHostStatus(text) {
+    const el = $("host-status");
+    if (el) el.textContent = text;
+  }
+
+  // Phones drop the relay sockets when a tab is backgrounded - which is
+  // exactly what happens while a player switches apps to share the code.
+  // Rejoining on return re-announces us to anyone already waiting in the
+  // room, so the pairing completes instead of both sides sitting idle.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (!room || partnerId) return; // mid-game or already paired: leave it alone
+    const waiting = screens.hostWait.classList.contains("active") ||
+                    screens.joinWait.classList.contains("active");
+    if (!waiting || !roomCode) return;
+    enterRoom(roomCode, isHost ? setHostStatus : (m) => { $("join-status").textContent = m; });
+  });
 
   function maybeStartFirstRound() {
     if (round1Started || !isHost) return;
@@ -338,6 +241,7 @@
       backToHome("Your partner disconnected.");
     }
   }
+
 
   function handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
@@ -575,9 +479,7 @@
   $("btn-copy-code").addEventListener("click", () => copyText("WL-" + roomCode, $("btn-copy-code")));
   $("btn-copy-link").addEventListener("click", () => copyText(shareUrl(), $("btn-copy-link")));
 
-  // The native share sheet is an overlay rather than an app switch, so the
-  // page is far less likely to be suspended (and lose the room) than if the
-  // host leaves to paste the code into a messaging app themselves.
+  // Nicer than copy-paste on a phone: opens the OS share sheet directly.
   if (navigator.share) {
     const shareBtn = $("btn-share");
     shareBtn.hidden = false;

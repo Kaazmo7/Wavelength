@@ -28,9 +28,5 @@ const WL_ICE_SERVERS = [
   },
 ];
 
-const WL_PEER_OPTS = {
-  debug: 0,
-  config: { iceServers: WL_ICE_SERVERS },
-};
-
-const WL_PEER_PREFIX = "wavelength-";
+// Signaling room namespace, shared by the game and the diagnostics page.
+const WL_APP_ID = "wavelength-p2p-game";
