@@ -126,10 +126,10 @@
       const actionA = a.makeAction("msg");
       const actionB = b.makeAction("msg");
 
-      a.onPeerJoin(() => {
+      a.onPeerJoin = () => {
         log("   … peers found each other, sending data", "dim");
         actionA.send({ ping: true });
-      });
+      };
       actionB.onMessage = () => actionB.send({ pong: true });
       actionA.onMessage = () => finish(true, "✓ Data flowed both directions", "ok");
 

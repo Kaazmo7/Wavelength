@@ -177,7 +177,7 @@
     sendMsg = msgAction.send;
     msgAction.onMessage = (data) => handleMessage(data);
 
-    room.onPeerJoin((id) => {
+    room.onPeerJoin = (id) => {
       if (partnerId) return; // a two-player game; ignore extra arrivals
       partnerId = id;
       clearTimeout(waitHintTimer);
@@ -185,13 +185,13 @@
       renderGame();
       send({ type: "hello", name: myName });
       maybeStartFirstRound();
-    });
+    };
 
-    room.onPeerLeave((id) => {
+    room.onPeerLeave = (id) => {
       if (id !== partnerId) return;
       partnerId = null;
       alertDisconnect();
-    });
+    };
 
     // There's no "room not found" to detect - an unused code is simply an
     // empty room - so instead of failing, keep waiting and nudge the player
